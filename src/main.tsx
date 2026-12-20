@@ -20,6 +20,8 @@ const rupeesToPaise = (value: string) => {
 
 export function App() {
   const [session, setSession] = useState<Session | null>(() => { try { return JSON.parse(localStorage.getItem('splitbills-session') || 'null') } catch { return null } })
+  const [listLoading, setListLoading] = useState(Boolean(session))
+  const [listReady, setListReady] = useState(false)
   const [users, setUsers] = useState<User[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [selected, setSelected] = useState<GroupDetail | null>(null)
@@ -32,9 +34,11 @@ export function App() {
   const [amount, setAmount] = useState('')
   const [payer, setPayer] = useState('')
   const [view, setView] = useState<'login'|'groups'>('login')
+  const [savedChange, setSavedChange] = useState<'group' | { groupId: string } | null>(null)
   const pendingRef = useRef(false)
   const sessionEpoch = useRef(0)
   const navigationEpoch = useRef(0)
+  const listEpoch = useRef(0)
 
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const requestEpoch = sessionEpoch.current
@@ -47,14 +51,17 @@ export function App() {
     if (!response.ok) throw new Error(data.message || data.error || `Request failed (${response.status}).`)
     return data as T
   }
-  function logout() { sessionEpoch.current++; navigationEpoch.current++; pendingRef.current = false; setBusy(false); localStorage.removeItem('splitbills-session'); setSession(null); setSelected(null); setGroups([]); setUsers([]); setError(''); setNotice(''); setView('login') }
+  function logout() { sessionEpoch.current++; navigationEpoch.current++; listEpoch.current++; pendingRef.current = false; setBusy(false); setListLoading(false); setListReady(false); localStorage.removeItem('splitbills-session'); setSession(null); setSelected(null); setGroups([]); setUsers([]); setGroupName(''); setSelectedIds([]); setDesc(''); setAmount(''); setPayer(''); setSavedChange(null); setError(''); setNotice(''); setView('login') }
   function showGroups() { navigationEpoch.current++; setSelected(null); setError(''); setNotice(''); if (!pendingRef.current) setBusy(false) }
   function beginRequest() { if (pendingRef.current) return false; pendingRef.current = true; setBusy(true); return true }
   function endRequest() { pendingRef.current = false; setBusy(false) }
   async function loadGroups() {
     const epoch = sessionEpoch.current
-    try { const [g, u] = await Promise.all([request<Group[]>('/groups'), request<User[]>('/users')]); if (epoch !== sessionEpoch.current) return false; setGroups(g); setUsers(u); setView('groups'); return true }
-    catch (e) { if (epoch === sessionEpoch.current) setError((e as Error).message); return false }
+    const list = ++listEpoch.current
+    setListLoading(true)
+    try { const [g, u] = await Promise.all([request<Group[]>('/groups'), request<User[]>('/users')]); if (epoch !== sessionEpoch.current || list !== listEpoch.current) return false; setGroups(g); setUsers(u); setListReady(true); setView('groups'); setError(''); return true }
+    catch (e) { if (epoch === sessionEpoch.current && list === listEpoch.current) { setListReady(false); setError((e as Error).message) }; return false }
+    finally { if (epoch === sessionEpoch.current && list === listEpoch.current) setListLoading(false) }
   }
   useEffect(() => { if (session) void loadGroups() }, [session?.token])
   async function login(e: React.FormEvent<HTMLFormElement>) {
@@ -67,9 +74,14 @@ export function App() {
   }
   async function createGroup(e: React.FormEvent) {
     e.preventDefault(); if (pendingRef.current) return; if (!groupName.trim()) return setError('Give your group a name.')
-    if (!beginRequest()) return; const epoch = sessionEpoch.current; setError(''); setNotice('')
-    try { await request('/groups', { method: 'POST', body: JSON.stringify({ name: groupName.trim(), memberIds: selectedIds }) }); if (epoch !== sessionEpoch.current) return; setGroupName(''); setSelectedIds([]); if (await loadGroups()) setNotice('Group created. You are included as a member.') }
-    catch (e) { if (epoch === sessionEpoch.current) setError((e as Error).message) } finally { if (epoch === sessionEpoch.current) endRequest() }
+    if (!beginRequest()) return; const epoch = sessionEpoch.current; setError(''); setNotice(''); setSavedChange(null)
+    try {
+      await request('/groups', { method: 'POST', body: JSON.stringify({ name: groupName.trim(), memberIds: selectedIds }) })
+      if (epoch !== sessionEpoch.current) return
+      setGroupName(''); setSelectedIds([])
+      if (await loadGroups()) setNotice('Group created. You are included as a member.')
+      else if (epoch === sessionEpoch.current) { setSavedChange('group'); setError('Group created, but the group list could not be refreshed. Refresh the list to see it.') }
+    } catch (e) { if (epoch === sessionEpoch.current) setError((e as Error).message) } finally { if (epoch === sessionEpoch.current) endRequest() }
   }
   async function openGroup(id: string) {
     if (pendingRef.current) return; const nav = ++navigationEpoch.current; const epoch = sessionEpoch.current; setBusy(true); setError(''); setNotice(''); setSelected(null)
@@ -82,9 +94,44 @@ export function App() {
     try { paise = rupeesToPaise(amount) } catch (e) { setError((e as Error).message); return }
     if (paise < 100 || paise > 10000000) return setError('Amount must be between ₹1.00 and ₹100,000.00.')
     if (!desc.trim()) return setError('Add a short expense description.')
-    if (!beginRequest()) return; const epoch = sessionEpoch.current; const groupId = selected.id; const nav = navigationEpoch.current; setError(''); setNotice('')
-    try { await request(`/groups/${encodeURIComponent(groupId)}/expenses`, { method: 'POST', body: JSON.stringify({ description: desc.trim(), amount: paise, paidBy: payer }) }); if (epoch !== sessionEpoch.current || nav !== navigationEpoch.current) return; const detail = await request<GroupDetail>(`/groups/${encodeURIComponent(groupId)}`); if (epoch !== sessionEpoch.current || nav !== navigationEpoch.current) return; setSelected(detail); setDesc(''); setAmount(''); setNotice('Expense added and split equally.') }
-    catch (e) { if (epoch === sessionEpoch.current && nav === navigationEpoch.current) setError((e as Error).message) } finally { if (epoch === sessionEpoch.current) endRequest() }
+    if (!beginRequest()) return; const epoch = sessionEpoch.current; const groupId = selected.id; const nav = navigationEpoch.current; setError(''); setNotice(''); setSavedChange(null)
+    try {
+      await request(`/groups/${encodeURIComponent(groupId)}/expenses`, { method: 'POST', body: JSON.stringify({ description: desc.trim(), amount: paise, paidBy: payer }) })
+      if (epoch !== sessionEpoch.current || nav !== navigationEpoch.current) return
+      setDesc(''); setAmount('')
+      try {
+        const detail = await request<GroupDetail>(`/groups/${encodeURIComponent(groupId)}`)
+        if (epoch !== sessionEpoch.current || nav !== navigationEpoch.current) return
+        setSelected(detail); setNotice('Expense added and split equally.'); setSavedChange(null)
+      } catch {
+        if (epoch === sessionEpoch.current && nav === navigationEpoch.current) {
+          setSavedChange({ groupId }); setNotice(''); setError('Expense saved, but the group could not be refreshed. Refresh the saved expense; do not submit it again.')
+        }
+      }
+    } catch (e) { if (epoch === sessionEpoch.current && nav === navigationEpoch.current) setError((e as Error).message) } finally { if (epoch === sessionEpoch.current) endRequest() }
+  }
+  async function refreshSavedChange() {
+    if (!savedChange || !beginRequest()) return
+    const epoch = sessionEpoch.current
+    const change = savedChange
+    setError('')
+    try {
+      if (change === 'group') {
+        if (await loadGroups()) { setSavedChange(null); setNotice('Group list refreshed.') }
+        else if (epoch === sessionEpoch.current) setError('The group was created, but the list still could not be refreshed. Try refreshing again.')
+      } else {
+        const detail = await request<GroupDetail>(`/groups/${encodeURIComponent(change.groupId)}`)
+        if (epoch !== sessionEpoch.current) return
+        setSelected(detail); setSavedChange(null); setNotice('Saved expense and balances refreshed.')
+      }
+    } catch (e) { if (epoch === sessionEpoch.current) setError(`The saved change is still in place, but refresh failed: ${(e as Error).message}`) }
+    finally { if (epoch === sessionEpoch.current) endRequest() }
+  }
+  async function retryInitialLoad() {
+    if (!beginRequest()) return
+    const epoch = sessionEpoch.current
+    try { if (await loadGroups()) setNotice('Groups and members refreshed.') }
+    finally { if (epoch === sessionEpoch.current) endRequest() }
   }
   const payerName = useMemo(() => new Map((selected?.members || []).map(m => [m.id, m.name])), [selected])
 
@@ -94,12 +141,12 @@ export function App() {
 
   return <div className="app-shell"><header className="topbar"><a className="brand" href="#" onClick={e => {e.preventDefault(); showGroups()}}><div className="brand-mark">S</div><span>split<b>bills</b></span></a><div className="top-actions"><span className="welcome">Hi, {session.user.name}</span><button className="text-btn" onClick={logout}>Sign out</button></div></header>
     <main className="content"><nav className="breadcrumb"><button onClick={showGroups}>YOUR SPACE</button>{selected && <><span>/</span><strong>{selected.name}</strong></>}</nav>
-    {error && <p className="alert" role="alert">{error}<button onClick={() => setError('')}>×</button></p>}{notice && <p className="success" role="status">{notice}</p>}
+    {error && <p className="alert" role="alert">{error}{savedChange && <button disabled={busy} onClick={refreshSavedChange}>{busy ? 'Refreshing…' : savedChange === 'group' ? 'Refresh group list' : 'Refresh saved expense'}</button>}{session && !selected && !listReady && !savedChange && <button disabled={busy || listLoading} onClick={retryInitialLoad}>{listLoading || busy ? 'Loading…' : 'Retry loading groups'}</button>}<button onClick={() => setError('')}>×</button></p>}{notice && <p className="success" role="status">{notice}</p>}
     {selected ? <><div className="page-heading"><div><p className="eyebrow">GROUP OVERVIEW</p><h1>{selected.name}</h1><p className="muted">A clear view of what everyone has spent.</p></div><button className="secondary" onClick={showGroups}>← All groups</button></div>
       <section className="balance-grid">{selected.members.map(m => <article className="balance-card" key={m.id}><span className="avatar">{m.name.slice(0,1).toUpperCase()}</span><div><h3>{m.name}{m.id === session.user.id ? <small> YOU</small> : ''}</h3><p className={m.balance >= 0 ? 'positive' : 'negative'}>{m.balance > 0 ? 'is owed ' : m.balance < 0 ? 'owes ' : 'settled up'}{m.balance !== 0 && money(Math.abs(m.balance))}</p></div><span className="balance-value">{m.balance >= 0 ? '+' : '−'}{money(Math.abs(m.balance))}</span></article>)}</section>
-      <div className="detail-grid"><section className="panel"><div className="panel-title"><div><p className="eyebrow">NEW EXPENSE</p><h2>Add a shared cost</h2></div><span className="panel-icon">＋</span></div><form className="stack" onSubmit={addExpense}><label>What was it for?<input value={desc} onChange={e => setDesc(e.target.value)} placeholder="e.g. Dinner at the beach" maxLength={120} disabled={busy}/></label><div className="form-row"><label>Amount<input type="number" inputMode="decimal" min="1.00" max="100000.00" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" disabled={busy}/></label><label>Paid by<select value={payer} onChange={e => setPayer(e.target.value)} disabled={busy}>{selected.members.map(m => <option value={m.id} key={m.id}>{m.name}</option>)}</select></label></div><p className="hint">Split equally across {selected.members.length} group members.</p><button className="primary" disabled={busy || !selected.members.length}>{busy ? 'Saving…' : 'Add expense'} <span>→</span></button></form></section>
+      <div className="detail-grid"><section className="panel"><div className="panel-title"><div><p className="eyebrow">NEW EXPENSE</p><h2>Add a shared cost</h2></div><span className="panel-icon">＋</span></div><form className="stack" onSubmit={addExpense}><label>What was it for?<input value={desc} onChange={e => setDesc(e.target.value)} placeholder="e.g. Dinner at the beach" maxLength={120} disabled={busy || Boolean(savedChange)}/></label><div className="form-row"><label>Amount<input type="number" inputMode="decimal" min="1.00" max="100000.00" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" disabled={busy || Boolean(savedChange)}/></label><label>Paid by<select value={payer} onChange={e => setPayer(e.target.value)} disabled={busy || Boolean(savedChange)}>{selected.members.map(m => <option value={m.id} key={m.id}>{m.name}</option>)}</select></label></div><p className="hint">Split equally across {selected.members.length} group members.</p><button className="primary" disabled={busy || Boolean(savedChange) || !selected.members.length}>{busy ? 'Saving…' : savedChange ? 'Refresh before adding another' : 'Add expense'} <span>→</span></button></form></section>
       <section className="panel expenses"><div className="panel-title"><div><p className="eyebrow">ACTIVITY</p><h2>Recent expenses</h2></div><span className="count">{selected.expenses.length}</span></div>{!selected.expenses.length ? <div className="empty"><div>◷</div><strong>No expenses yet</strong><p>Shared costs will appear here.</p></div> : <div className="expense-list">{selected.expenses.map(x => <article className="expense-row" key={x.id}><span className="expense-icon">↗</span><div className="expense-info"><strong>{x.description}</strong><span>Paid by {payerName.get(x.paidBy) || 'group member'} · {new Date(x.createdAt).toLocaleDateString()}</span></div><strong className="expense-amount">{money(x.amount)}</strong></article>)}</div>}</section></div></>
-    : <><div className="page-heading"><div><p className="eyebrow">YOUR SPACE</p><h1>Trips & groups</h1><p className="muted">Shared plans, neatly in balance.</p></div><span className="heading-icon">↗</span></div><div className="groups-layout"><section><div className="section-label">YOUR GROUPS <span>{groups.length}</span></div>{busy && !groups.length ? <div className="empty">Loading your groups…</div> : !groups.length ? <div className="empty group-empty"><div>✳</div><strong>Your next trip starts here.</strong><p>Create a group and invite the people sharing the spend.</p></div> : <div className="group-list">{groups.map(g => <button className="group-card" key={g.id} disabled={busy} onClick={() => openGroup(g.id)}><div className="group-symbol">✳</div><div><strong>{g.name}</strong><span>{g.members?.length ? `${g.members.length} members` : 'Open group details'}</span></div><span className="arrow">↗</span></button>)}</div>}</section><section className="panel create-panel"><div className="panel-title"><div><p className="eyebrow">GET STARTED</p><h2>Create a group</h2></div><span className="panel-icon">＋</span></div><form className="stack" onSubmit={createGroup}><label>Group name<input value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="e.g. Goa weekend" maxLength={80} disabled={busy}/></label><fieldset disabled={busy}><legend>Add members</legend><p className="hint">You’ll be included automatically.</p><div className="user-picker">{users.filter(u => u.id !== session.user.id).map(u => <label key={u.id} className="check-user"><input type="checkbox" checked={selectedIds.includes(u.id)} onChange={e => setSelectedIds(e.target.checked ? [...selectedIds, u.id] : selectedIds.filter(id => id !== u.id))}/><span>{u.name}</span></label>)}</div></fieldset><button className="primary" disabled={busy}>{busy ? 'Creating…' : 'Create group'} <span>→</span></button></form></section></div></>}
+    : <><div className="page-heading"><div><p className="eyebrow">YOUR SPACE</p><h1>Trips & groups</h1><p className="muted">Shared plans, neatly in balance.</p></div><span className="heading-icon">↗</span></div><div className="groups-layout"><section><div className="section-label">YOUR GROUPS <span>{groups.length}</span></div>{(busy || listLoading) && !groups.length ? <div className="empty">Loading your groups…</div> : !groups.length ? <div className="empty group-empty"><div>✳</div><strong>Your next trip starts here.</strong><p>Create a group and invite the people sharing the spend.</p></div> : <div className="group-list">{groups.map(g => <button className="group-card" key={g.id} disabled={busy || listLoading} onClick={() => openGroup(g.id)}><div className="group-symbol">✳</div><div><strong>{g.name}</strong><span>{g.members?.length ? `${g.members.length} members` : 'Open group details'}</span></div><span className="arrow">↗</span></button>)}</div>}</section><section className="panel create-panel"><div className="panel-title"><div><p className="eyebrow">GET STARTED</p><h2>Create a group</h2></div><span className="panel-icon">＋</span></div><form className="stack" onSubmit={createGroup}><label>Group name<input value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="e.g. Goa weekend" maxLength={80} disabled={busy || listLoading || !listReady}/></label><fieldset disabled={busy || listLoading || !listReady}><legend>Add members</legend><p className="hint">You’ll be included automatically.</p><div className="user-picker">{users.filter(u => u.id !== session.user.id).map(u => <label key={u.id} className="check-user"><input type="checkbox" checked={selectedIds.includes(u.id)} onChange={e => setSelectedIds(e.target.checked ? [...selectedIds, u.id] : selectedIds.filter(id => id !== u.id))}/><span>{u.name}</span></label>)}</div></fieldset><button className="primary" disabled={busy || listLoading || !listReady}>{busy ? 'Creating…' : listLoading ? 'Loading…' : 'Create group'} <span>→</span></button></form></section></div></>}
     </main><footer>Split fairly. Travel freely. <span>INT-03 · EXPENSE SHARING</span></footer></div>
 }
 
