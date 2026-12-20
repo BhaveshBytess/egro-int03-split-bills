@@ -147,10 +147,53 @@ describe('frontend request lifecycle', () => {
     expect(screen.getByLabelText('Amount')).toHaveValue(null)
     expect(screen.getByRole('button', { name: /Refresh before adding another/ })).toBeDisabled()
     expect(screen.queryByText(/Expense added and split equally/i)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss error' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Saved change recovery' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Refresh saved expense' }))
     expect(await screen.findByText('Dinner')).toBeInTheDocument()
     expect(saveCalls).toBe(1)
     expect(await screen.findByRole('status')).toHaveTextContent(/Saved expense and balances refreshed/)
+  })
+
+  it('clears the submitted expense draft when navigating during the active POST', async () => {
+    const save = deferred()
+    let saveCalls = 0
+    let detailReads = 0
+    const savedDetail = {
+      ...detail('g1', 'Trip Alpha'),
+      expenses: [{ id: 'e1', description: 'Dinner', amount: 1250, paidBy: 'user-ava', createdAt: '2026-01-01T00:00:00.000Z' }],
+    }
+    const fetchMock = vi.fn((url, init = {}) => {
+      if (url.endsWith('/groups') && init.method !== 'POST') return Promise.resolve(response(groups))
+      if (url.endsWith('/users')) return Promise.resolve(response(members))
+      if (url.endsWith('/groups/g1/expenses')) { saveCalls++; return save.promise }
+      if (url.endsWith('/groups/g1')) {
+        detailReads++
+        return Promise.resolve(response(detailReads === 1 ? detail('g1', 'Trip Alpha') : savedDetail))
+      }
+      throw new Error(`Unexpected request ${url}`)
+    })
+    authenticatedApp(fetchMock)
+    await screen.findByRole('heading', { name: 'Trips & groups' })
+    fireEvent.click(screen.getByRole('button', { name: /Trip Alpha/ }))
+    await screen.findByRole('heading', { name: 'Trip Alpha' })
+    fireEvent.change(screen.getByLabelText('What was it for?'), { target: { value: 'Dinner' } })
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '12.50' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add expense/ }))
+    expect(screen.getByRole('button', { name: /Saving/ })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '← All groups' }))
+    expect(await screen.findByRole('heading', { name: 'Trips & groups' })).toBeInTheDocument()
+    save.resolve(response({ id: 'e1' }))
+    const groupCard = await screen.findByRole('button', { name: /Trip Alpha/ })
+    await waitFor(() => expect(groupCard).toBeEnabled())
+    fireEvent.click(groupCard)
+    await screen.findByRole('heading', { name: 'Trip Alpha' })
+    expect(screen.getByLabelText('What was it for?')).toHaveValue('')
+    expect(screen.getByLabelText('Amount')).toHaveValue(null)
+    expect(await screen.findByText('Dinner')).toBeInTheDocument()
+    expect(saveCalls).toBe(1)
   })
 
   it('clears a saved group draft on POST success and offers GET-only list refresh after GET failure', async () => {
@@ -174,6 +217,9 @@ describe('frontend request lifecycle', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Group created, but the group list could not be refreshed/)
     expect(screen.getByLabelText('Group name')).toHaveValue('')
     expect(screen.getByLabelText('Ben')).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss error' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Saved change recovery' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Refresh group list' }))
     expect(await screen.findByText('Created group')).toBeInTheDocument()
     expect(groupPosts).toBe(1)
