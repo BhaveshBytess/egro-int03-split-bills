@@ -77,4 +77,44 @@ describe("Split Bills API", () => {
     const details = await request(app).get(`/api/groups/${group.body.id}`).set("Authorization", `Bearer ${token}`);
     expect(details.body.expenses.map((expense: { id: string }) => expense.id)).toEqual([second.body.id, first.body.id]);
   });
+
+  it("records only valid partial settlements and closes the outstanding balance", async () => {
+    const login = await request(app).post("/api/auth/login").send({ userId: "user-ava", password: "ava-demo-2026" });
+    const token = login.body.token as string;
+    const benLogin = await request(app).post("/api/auth/login").send({ userId: "user-ben", password: "ben-demo-2026" });
+    const benToken = benLogin.body.token as string;
+    const chloeLogin = await request(app).post("/api/auth/login").send({ userId: "user-chloe", password: "chloe-demo-2026" });
+    const chloeToken = chloeLogin.body.token as string;
+    const group = await request(app).post("/api/groups").set("Authorization", `Bearer ${token}`).send({ name: "Settlement test", memberIds: ["user-ben"] });
+    const groupId = group.body.id as string;
+    const url = `/api/groups/${groupId}/settlements`;
+    const body = { from: "user-ben", to: "user-ava", amount: 3000 };
+    expect((await request(app).post(url).send(body)).status).toBe(401);
+    expect((await request(app).post(url).set("Authorization", `Bearer ${chloeToken}`).send(body)).status).toBe(403);
+    const expense = await request(app).post(`/api/groups/${groupId}/expenses`).set("Authorization", `Bearer ${token}`).send({ description: "Meal", amount: 10000, paidBy: "user-ava" });
+    expect(expense.status).toBe(201);
+    const auth = `Bearer ${token}`;
+    for (const invalid of [0, -1, 1.5, "100", null, Number.MAX_SAFE_INTEGER + 1]) {
+      expect((await request(app).post(url).set("Authorization", auth).send({ ...body, amount: invalid })).status).toBe(400);
+    }
+    expect((await request(app).post(url).set("Authorization", auth).send({ from: body.from, to: body.to })).status).toBe(400);
+    for (const parties of [{ from: "user-ava", to: "user-ava" }, { from: "user-chloe", to: "user-ava" }, { from: "user-ben", to: "user-chloe" }]) {
+      expect((await request(app).post(url).set("Authorization", auth).send({ ...body, ...parties })).status).toBe(400);
+    }
+    expect((await request(app).post(url).set("Authorization", auth).send({ ...body, amount: 5001 })).status).toBe(400);
+    const partial = await request(app).post(url).set("Authorization", auth).send(body);
+    expect(partial.status).toBe(201);
+    let details = await request(app).get(`/api/groups/${groupId}`).set("Authorization", auth);
+    expect(details.body.members.map((m: { balance: number }) => m.balance)).toEqual([2000, -2000]);
+    expect(details.body.suggestions).toEqual([{ from: "user-ben", to: "user-ava", amount: 2000 }]);
+    expect((await request(app).post(url).set("Authorization", `Bearer ${benToken}`).send({ ...body, amount: 2001 })).status).toBe(400);
+    const complete = await request(app).post(url).set("Authorization", `Bearer ${benToken}`).send({ ...body, amount: 2000 });
+    expect(complete.status).toBe(201);
+    details = await request(app).get(`/api/groups/${groupId}`).set("Authorization", auth);
+    expect(details.body.members.map((m: { balance: number }) => m.balance)).toEqual([0, 0]);
+    expect(details.body.suggestions).toEqual([]);
+    expect(details.body.settlements).toHaveLength(2);
+    expect(details.body.settlements[0].id).toBe(complete.body.id);
+    expect(details.body.expenses).toHaveLength(1);
+  });
 });

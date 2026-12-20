@@ -8,7 +8,7 @@
     "dev:api": "tsx watch server/index.ts",
     "start:api": "tsx server/index.ts",
     "test:api": "vitest run server",
-    "test:ui": "vitest run tests/frontend-lifecycle.test.jsx",
+    "test:ui": "vitest run tests/frontend-lifecycle.test.jsx tests/frontend-bonuses.test.jsx",
     "test": "vitest run",
     "typecheck:frontend": "tsc --noEmit -p tsconfig.json",
     "typecheck:backend": "tsc --noEmit -p tsconfig.server.json",

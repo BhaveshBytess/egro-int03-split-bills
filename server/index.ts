@@ -2,7 +2,7 @@ import express, { type Request, type Response, type NextFunction } from "express
 import cors from "cors";
 import jwt from "jsonwebtoken";
 import { randomBytes, randomUUID } from "node:crypto";
-import { calculateBalances, splitEvenly, type Share } from "./domain.js";
+import { calculateBalances, splitEvenly, suggestRepayments, type Settlement, type Share } from "./domain.js";
 
 const app = express();
 app.use(cors());
@@ -21,7 +21,8 @@ const users = [
   { id: "user-chloe", name: "Chloe Nguyen", password: "chloe-demo-2026" },
 ];
 type Expense = { id: string; description: string; amount: number; paidBy: string; createdAt: string; shares: Share[]; sequence: number };
-type Group = { id: string; name: string; memberIds: string[]; expenses: Expense[]; nextExpenseSequence: number };
+type RecordedSettlement = Settlement & { id: string; createdAt: string; sequence: number };
+type Group = { id: string; name: string; memberIds: string[]; expenses: Expense[]; settlements: RecordedSettlement[]; nextExpenseSequence: number; nextSettlementSequence: number };
 const groups: Group[] = [];
 type AuthRequest = Request & { userId?: string };
 const publicUser = ({ id, name }: (typeof users)[number]) => ({ id, name });
@@ -60,7 +61,7 @@ app.post("/api/groups", auth, (req: AuthRequest, res) => {
   if (memberIds.some((id: string) => !users.some(u => u.id === id))) return res.status(400).json({ message: "One or more member IDs are invalid." });
   const allMembers = [...new Set([req.userId!, ...memberIds])];
   if (allMembers.length < 2) return res.status(400).json({ message: "A group must have at least two unique members, including you." });
-  const group: Group = { id: randomUUID(), name: name.trim(), memberIds: allMembers, expenses: [], nextExpenseSequence: 0 };
+  const group: Group = { id: randomUUID(), name: name.trim(), memberIds: allMembers, expenses: [], settlements: [], nextExpenseSequence: 0, nextSettlementSequence: 0 };
   groups.push(group);
   return res.status(201).json(groupSummary(group));
 });
@@ -69,8 +70,22 @@ app.get("/api/groups/:id", auth, (req: AuthRequest, res) => {
   const group = groups.find(g => g.id === req.params.id);
   if (!group) return res.status(404).json({ message: "Group not found." });
   if (!belongs(group, req.userId!)) return res.status(403).json({ message: "You are not a member of this group." });
-  const balances = calculateBalances(group.memberIds, group.expenses);
-  return res.json({ id: group.id, name: group.name, members: groupMembers(group).map(m => ({ ...m, balance: balances[m.id] })), expenses: [...group.expenses].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.sequence - a.sequence).map(({ sequence: _sequence, ...expense }) => expense) });
+  const balances = calculateBalances(group.memberIds, group.expenses, group.settlements);
+  return res.json({ id: group.id, name: group.name, members: groupMembers(group).map(m => ({ ...m, balance: balances[m.id] })), expenses: [...group.expenses].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.sequence - a.sequence).map(({ sequence: _sequence, ...expense }) => expense), settlements: [...group.settlements].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.sequence - a.sequence).map(({ sequence: _sequence, ...settlement }) => settlement), suggestions: suggestRepayments(group.memberIds, balances) });
+});
+app.post("/api/groups/:id/settlements", auth, (req: AuthRequest, res) => {
+  const group = groups.find(g => g.id === req.params.id);
+  if (!group) return res.status(404).json({ message: "Group not found." });
+  if (!belongs(group, req.userId!)) return res.status(403).json({ message: "You are not a member of this group." });
+  const { from, to, amount } = req.body ?? {};
+  if (typeof from !== "string" || typeof to !== "string" || !belongs(group, from) || !belongs(group, to) || from === to) return res.status(400).json({ message: "Settlement parties must be distinct group members." });
+  if (!Number.isSafeInteger(amount) || amount <= 0) return res.status(400).json({ message: "Amount must be a positive integer number of paise." });
+  const balances = calculateBalances(group.memberIds, group.expenses, group.settlements);
+  if (balances[from] >= 0 || balances[to] <= 0 || amount > -balances[from] || amount > balances[to]) return res.status(400).json({ message: "Settlement cannot exceed the existing debt and credit between these members." });
+  const settlement: RecordedSettlement = { id: randomUUID(), from, to, amount, createdAt: new Date().toISOString(), sequence: group.nextSettlementSequence++ };
+  group.settlements.push(settlement);
+  const { sequence: _sequence, ...response } = settlement;
+  return res.status(201).json(response);
 });
 app.post("/api/groups/:id/expenses", auth, (req: AuthRequest, res) => {
   const group = groups.find(g => g.id === req.params.id);

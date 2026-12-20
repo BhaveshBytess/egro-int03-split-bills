@@ -9,7 +9,9 @@ export function splitEvenly(amount: number, memberIds: string[]): Share[] {
   return memberIds.map((userId, index) => ({ userId, amount: base + (index < remainder ? 1 : 0) }));
 }
 
-export function calculateBalances(memberIds: string[], expenses: Array<{ paidBy: string; amount: number; shares: Share[] }>): Record<string, number> {
+export type Settlement = { from: string; to: string; amount: number };
+
+export function calculateBalances(memberIds: string[], expenses: Array<{ paidBy: string; amount: number; shares: Share[] }>, settlements: Settlement[] = []): Record<string, number> {
   const balances = Object.fromEntries(memberIds.map(id => [id, 0])) as Record<string, number>;
   for (const expense of expenses) {
     if (!(expense.paidBy in balances)) throw new Error("Payer is not a group member.");
@@ -19,6 +21,29 @@ export function calculateBalances(memberIds: string[], expenses: Array<{ paidBy:
       balances[share.userId] -= share.amount;
     }
   }
+  for (const settlement of settlements) {
+    if (!(settlement.from in balances) || !(settlement.to in balances) || settlement.from === settlement.to) throw new Error("Settlement parties must be distinct group members.");
+    if (!Number.isSafeInteger(settlement.amount) || settlement.amount <= 0) throw new Error("Settlement amount must be a positive integer number of paise.");
+    balances[settlement.from] += settlement.amount;
+    balances[settlement.to] -= settlement.amount;
+  }
   if (Object.values(balances).reduce((sum, value) => sum + value, 0) !== 0) throw new Error("Balance conservation invariant violated.");
   return balances;
+}
+
+export function suggestRepayments(memberIds: string[], balances: Record<string, number>): Settlement[] {
+  const debtors = memberIds.filter(id => (balances[id] ?? 0) < 0).map(id => ({ id, remaining: -(balances[id] ?? 0) }));
+  const creditors = memberIds.filter(id => (balances[id] ?? 0) > 0).map(id => ({ id, remaining: balances[id] ?? 0 }));
+  const suggestions: Settlement[] = [];
+  let debtor = 0;
+  let creditor = 0;
+  while (debtor < debtors.length && creditor < creditors.length) {
+    const amount = Math.min(debtors[debtor].remaining, creditors[creditor].remaining);
+    suggestions.push({ from: debtors[debtor].id, to: creditors[creditor].id, amount });
+    debtors[debtor].remaining -= amount;
+    creditors[creditor].remaining -= amount;
+    if (debtors[debtor].remaining === 0) debtor++;
+    if (creditors[creditor].remaining === 0) creditor++;
+  }
+  return suggestions;
 }

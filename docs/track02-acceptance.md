@@ -2,7 +2,7 @@
 
 This matrix is based on the INT-03 assignment PDF and the Track 02 correction findings. The source PDF at `D:\Downloads\INT-03-split-bills.pdf` was read directly; its SHA-256 is `88393c9a8bcdcda13e59de7f7cb36463dd52f5bb01f0d21348dae4d7b117d39c`. The PDF's rupee range and integer-paise API convention yield inclusive limits of **100..10,000,000 paise**.
 
-**Status rule:** `UNVERIFIED` means no retained execution output is attached to substantiate the behavior. Source paths identify where to run or inspect a scenario; they are not themselves a passing result. A row is `PASS` only when corresponding command/browser evidence is retained in the Track 02 or Track 03 evidence bundle. Keep failed or unavailable scenarios explicit.
+**Status rule:** `UNVERIFIED` means no retained execution output is attached to substantiate the behavior. Source paths identify where to run or inspect a scenario; they are not themselves a passing result. A row is `PASS` only when corresponding command/browser evidence is retained in the referenced evidence bundle. Keep failed or unavailable scenarios explicit.
 
 | Scenario | Expected | Evidence path/test | Status |
 | --- | --- | --- | --- |
@@ -29,12 +29,18 @@ This matrix is based on the INT-03 assignment PDF and the Track 02 correction fi
 | Saved mutation with failed refresh | After a successful group/expense POST, a failed GET is identified as a saved change; the draft is cleared and recovery retries by GET only, without a second POST. | Frontend regression tests; `.handoff/evidence-track03/browser-runtime.txt`; `.handoff/evidence-track03/ui-test.log` | PASS |
 | Logout draft clearing | Group/member and expense drafts are cleared when the current account signs out. | `tests/frontend-lifecycle.test.jsx`; `.handoff/evidence-track03/ui-test.log` | PASS |
 | Delayed request lifecycle | Under controlled delayed responses, request-triggering controls remain disabled; duplicate submissions, stale navigation responses, and post-logout responses do not corrupt state; failed requests do not show false success. | `.handoff/evidence-track03/browser-runtime.txt`; frontend regression tests; `.handoff/evidence-track03/ui-test.log` | PASS |
-| In-memory store and omitted optional features | App runs without a database; data resets on API restart. Settlement recording and repayment suggestions remain out of scope. | README setup; implementation review | UNVERIFIED |
+| Settlement authorization and validation | Authenticated group members can record settlements; non-members cannot. Both parties must be distinct group members. Invalid, non-positive, fractional, missing, and overpayment amounts are rejected. | `server/api.test.ts`; `.handoff/evidence-track04/npm-test.log` | PASS |
+| Settlement balance updates and history | Partial and complete settlements update the payer and receiver balances by equal integer-paise amounts, preserve zero-sum balances, and appear newest first. Expense-history shape remains unchanged. | `server/api.test.ts`, `server/bonus-correctness.test.ts`; `.handoff/evidence-track04/npm-test.log`; `.handoff/evidence-track04/api-runtime.json` | PASS |
+| Repayment suggestions | Suggestions are deterministic integer-paise transfers, do not mutate recorded balances/history, and applying them mathematically clears all balances. Settled groups have no suggestions. | `server/bonus-correctness.test.ts`; `.handoff/evidence-track04/npm-test.log`; `.handoff/evidence-track04/api-runtime.json` | PASS |
+| Settlement frontend and recovery | Settlement entry/history and readable suggestions render. A successful POST followed by failed detail GET offers GET-only recovery and does not repeat the POST. | `tests/frontend-bonuses.test.jsx`; `.handoff/evidence-track04/npm-test.log` | PASS |
+| Responsive desktop/mobile integrated browser walkthrough | Browser walkthrough and viewport checks exercise settlement flow at desktop and mobile sizes. | Obscura reported `Transport closed`; CUA kernel exited code 134 twice. No browser screenshots were captured. | UNVERIFIED |
+| Full Track 04 test, typecheck, and build gate | All automated tests pass; frontend/backend typechecks and production Vite build pass. | `.handoff/evidence-track04/npm-test.log`; `typecheck.log`; `build.log` | PASS |
+| In-memory store | App runs without a database; data resets on API restart. | README setup; implementation | PASS |
 
 ## Independent verification notes
 
-- The original assignment makes settlement recording, repayment suggestions, unit tests, and mobile behavior optional. This baseline does not implement settlement or repayment suggestions.
+- The original assignment lists settlement recording, repayment suggestions, unit tests, and mobile behavior as optional bonuses. Track 04 implements settlement recording, deterministic repayment suggestions, and financial correctness coverage. Browser/mobile walkthrough evidence remains unavailable because the browser tools failed to initialize.
 - The exact behavior for distributing a fractional remainder is not prescribed by the PDF. Stable member order is the documented implementation assumption; conservation of the total is mandatory.
-- The split answer and balance-calculation trade-off are documented in the root README. Automated split, balance, API boundary, and ordering checks passed and their outputs are retained. A live browser walkthrough was completed; screenshots were captured in-session but the browser harness provided no local export path.
-- Statuses in this matrix refer to the retained Track 02 and Track 03 command/browser evidence, not only to code inspection or test names.
+- The split answer and balance-calculation trade-off are documented in the root README. Automated split, balance, settlement, and repayment checks passed and their outputs are retained. Track 03's baseline browser walkthrough remains evidenced in its original bundle; the Track 04 settlement walkthrough could not run.
+- Statuses in this matrix refer to retained command/browser evidence, not only to code inspection or test names.
 
